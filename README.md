@@ -14,8 +14,8 @@ This project ingests NYC Taxi trip records (Parquet) and the taxi zone lookup ta
    ```bash
    pip install duckdb
 
-   ## Usage
 
+Usage
 Run the parameterized ingestion script from the terminal:
 
 ```bash
