@@ -1,8 +1,6 @@
 # de-zoomcamp-nyc-taxi
 Local NYC Taxi data ingestion with Python and DuckDB for Data Engineering Zoomcamp  LEARINING Module 1
 
-# de-zoomcamp-nyc-taxi
-
 Local-first NYC Taxi data ingestion using Python and [DuckDB](https://duckdb.org) for [Data Engineering Zoomcamp](https://datatalks.club/courses/de-zoomcamp) ([Python, SQL, and Ingestion](https://datatalks.club/courses/de-zoomcamp/01-python-sql-ingestion)).
 
 ## Overview
