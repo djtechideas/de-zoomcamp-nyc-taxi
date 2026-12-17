@@ -1,102 +1,132 @@
 import argparse
-from urllib.error import HTTPError, URLError
+from datetime import datetime, timezone
 import duckdb
-
-BASE_URL = "https://d37ci6vzurychx.cloudfront.net"
-ZONES_URL = f"{BASE_URL}/misc/taxi_zone_lookup.csv"
-
-
-def build_trip_url(service: str, year: int, month: int) -> str:
-    return f"{BASE_URL}/trip-data/{service}_tripdata_{year:04d}-{month:02d}.parquet"
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 
-def ingest_taxi_data(
-    service: str = "yellow",
-    year: int = 2026,
-    month: int = 1,
-    db_path: str = "nyc_taxi.duckdb",
-) -> None:
-    service = service.lower().strip()
-    if service not in {"yellow", "green", "fhv", "fhvhv"}:
-        raise ValueError(
-            f"Unsupported taxi service '{service}'. Choose from: yellow, green, fhv, fhvhv."
-        )
-    if not 1 <= month <= 12:
-        raise ValueError(f"Month must be between 1 and 12, got {month}.")
+def create_resilient_session(retries: int = 3, backoff: float = 0.5) -> requests.Session:
+    session = requests.Session()
+    retry_strategy = Retry(
+        total=retries,
+        backoff_factor=backoff,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
-    trip_url = build_trip_url(service, year, month)
-    trips_table = f"{service}_trips_{year:04d}_{month:02d}"
 
+def fetch_paginated_weather(
+    session: requests.Session,
+    date_pages: list[tuple[str, str]],
+) -> list[dict]:
+    base_url = "https://open-meteo.com"
+    normalized_rows = []
+    ingested_at = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    for page_num, (start_date, end_date) in enumerate(date_pages, start=1):
+        params = {
+            "latitude": 40.7128,
+            "longitude": -74.0060,
+            "start_date": start_date,
+            "end_date": end_date,
+            "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum",
+            "timezone": "America/New_York",
+        }
+        print(f"Fetching page {page_num}: {start_date} to {end_date}...")
+        response = session.get(base_url, params=params, timeout=(5, 15))
+        response.raise_for_status()
+        payload = response.json()
+
+        daily = payload.get("daily", {})
+        dates = daily.get("time", [])
+        temp_max = daily.get("temperature_2m_max", [])
+        temp_min = daily.get("temperature_2m_min", [])
+        precip = daily.get("precipitation_sum", [])
+        snow = daily.get("snowfall_sum", [])
+
+        for i, day_str in enumerate(dates):
+            normalized_rows.append(
+                {
+                    "weather_date": day_str,
+                    "city": "New York",
+                    "temp_max_c": temp_max[i],
+                    "temp_min_c": temp_min[i],
+                    "precipitation_mm": precip[i],
+                    "snowfall_cm": snow[i],
+                    "ingested_at": ingested_at,
+                }
+            )
+
+    return normalized_rows
+
+
+def load_to_duckdb(db_path: str, rows: list[dict]) -> None:
     con = duckdb.connect(db_path)
     try:
-        con.execute("INSTALL httpfs; LOAD httpfs;")
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS nyc_daily_weather (
+                weather_date DATE PRIMARY KEY,
+                city VARCHAR NOT NULL,
+                temp_max_c DOUBLE,
+                temp_min_c DOUBLE,
+                precipitation_mm DOUBLE,
+                snowfall_cm DOUBLE,
+                ingested_at TIMESTAMP NOT NULL
+            );
+        """)
 
-        print(f"Ingesting taxi zones from {ZONES_URL} ...")
-        con.execute(
-            f"""
-            CREATE OR REPLACE TABLE taxi_zones AS
-            SELECT *
-            FROM read_csv_auto('{ZONES_URL}', header = TRUE);
+        con.executemany(
             """
+            INSERT OR REPLACE INTO nyc_daily_weather (
+                weather_date,
+                city,
+                temp_max_c,
+                temp_min_c,
+                precipitation_mm,
+                snowfall_cm,
+                ingested_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?);
+            """,
+            [
+                (
+                    r["weather_date"],
+                    r["city"],
+                    r["temp_max_c"],
+                    r["temp_min_c"],
+                    r["precipitation_mm"],
+                    r["snowfall_cm"],
+                    r["ingested_at"],
+                )
+                for r in rows
+            ],
         )
 
-        print(f"Ingesting {service} trip data from {trip_url} ...")
-        con.execute(
-            f"""
-            CREATE OR REPLACE TABLE {trips_table} AS
-            SELECT *
-            FROM read_parquet('{trip_url}');
-            """
-        )
-
-        zone_count = con.execute("SELECT COUNT(*) FROM taxi_zones").fetchone()[0]
-        trip_count = con.execute(f"SELECT COUNT(*) FROM {trips_table}").fetchone()[0]
-        print(f"Done. 'taxi_zones': {zone_count:,} rows | '{trips_table}': {trip_count:,} rows.")
-    except duckdb.IOException as exc:
-        raise RuntimeError(
-            f"Failed to read remote data for {service} {year}-{month:02d}. "
-            "Check that the dataset exists on the NYC TLC endpoint and your network is reachable."
-        ) from exc
-    except (HTTPError, URLError) as exc:
-        raise RuntimeError(f"Network error while accessing NYC Taxi data: {exc}") from exc
+        total_count = con.execute("SELECT COUNT(*) FROM nyc_daily_weather;").fetchone()[0]
+        print(f"Upserted {len(rows)} records. Total rows in nyc_daily_weather: {total_count}")
     finally:
         con.close()
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Ingest NYC Taxi Parquet trip data and zone lookup CSV into DuckDB."
-    )
-    parser.add_argument(
-        "--service",
-        default="yellow",
-        help="Taxi service type (default: yellow; e.g., yellow, green, fhv, fhvhv)",
-    )
-    parser.add_argument(
-        "--year",
-        type=int,
-        default=2026,
-        help="Four-digit dataset year (default: 2026)",
-    )
-    parser.add_argument(
-        "--month",
-        type=int,
-        default=1,
-        help="Dataset month from 1 to 12 (default: 1)",
-    )
-    parser.add_argument(
-        "--db-path",
-        default="nyc_taxi.duckdb",
-        help="Path to the persistent DuckDB database file (default: nyc_taxi.duckdb)",
-    )
-    return parser.parse_args()
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ingest paginated NYC weather API data into DuckDB.")
+    parser.add_argument("--db-path", default="nyc_taxi.duckdb", help="Path to DuckDB database")
+    args = parser.parse_args()
+
+    january_pages = [
+        ("2026-01-01", "2026-01-10"),
+        ("2026-01-11", "2026-01-20"),
+        ("2026-01-21", "2026-01-31"),
+    ]
+
+    session = create_resilient_session()
+    records = fetch_paginated_weather(session, january_pages)
+    load_to_duckdb(args.db_path, records)
 
 
 if __name__ == "__main__":
-    args = parse_args()
-    ingest_taxi_data(
-        service=args.service,
-        year=args.year,
-        month=args.month,
-        db_path=args.db_path,
-    )
+    main()
