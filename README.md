@@ -44,4 +44,51 @@ Query `green_trips_2026_01`:
 python3 query_trips.py --table green_trips_2026_01 --limit 15
 ```
 
+
+# de-zoomcamp-nyc-taxi
+
+Analytical SQL pipeline using **Python** and **DuckDB** to ingest, enrich, and analyze 2026 NYC Yellow Taxi trip records alongside TLC Taxi Zone metadata.
+
+## Project Structure
+
+- `ingest_taxi.py` — Loads raw 2026 NYC Taxi trip data and the taxi zone lookup table into `nyc_taxi.duckdb`.
+- `query_trips.py` — Joins pickup/dropoff zones, aggregates route metrics, and ranks top routes per borough using CTEs and `DENSE_RANK()`.
+- `time_series_analysis.py` — Computes daily zone metrics (trip counts, distance, revenue) and time-series window functions (`ROW_NUMBER`, `RANK`, `SUM() OVER`, and `LAG`).
+- `export_dashboard_data.py` — Exports aggregated daily zone metrics to Parquet and CSV for BI dashboards.
+
+## Setup & Usage
+
+1. **Install dependencies:**
+   ```bash
+   pip install duckdb
+   ```
+
+2. **Ingest data into DuckDB:**
+   ```bash
+   python ingest_taxi.py
+   ```
+
+3. **Run route rankings (Joins + `DENSE_RANK`):**
+   ```bash
+   python query_trips.py --limit 15
+   ```
+
+4. **Run daily time-series analysis (`RANK`, `SUM() OVER`, `LAG`):**
+   ```bash
+   python time_series_analysis.py --zone "JFK Airport" --limit 15
+   ```
+
+5. **Export metrics for dashboards:**
+   ```bash
+   python export_dashboard_data.py
+   ```
+
+## SQL Concepts Demonstrated
+
+- **Multi-table Joins:** Double `LEFT JOIN` against `taxi_zones` (`pu` and `dz`) to enrich location IDs with Borough and Zone names.
+- **Time & Zone Aggregations:** Grouping by `DATE_TRUNC('day', tpep_pickup_datetime)` and zone metadata using `COUNT`, `SUM`, and `AVG`.
+- **Common Table Expressions (CTEs):** Multi-step `WITH` pipelines separating base aggregations from window calculations.
+- **Window Functions:** Partitioned rankings (`ROW_NUMBER`, `RANK`, `DENSE_RANK`), cumulative running totals (`SUM() OVER`), and day-over-day comparisons (`LAG`).
+
+
    
