@@ -39,7 +39,7 @@ def fetch_paginated_weather(
             "timezone": "America/New_York",
         }
         print(f"Fetching page {page_num}: {start_date} to {end_date}...")
-        response = session.get(base_url, params=params, timeout=(5, 15))
+        response = session.get(base_url, params=params, timeout=(10, 30))
         response.raise_for_status()
         payload = response.json()
 
